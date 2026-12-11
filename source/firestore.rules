@@ -1,0 +1,84 @@
+rules_version = '2';
+// Gear Flow security rules.
+// Owner (config/owner) = permanent full-access admin. Staff roles: admin, supervisor, viewer.
+// Crew = anonymous sign-in plus a session whose PIN still matches its team's current PIN.
+service cloud.firestore {
+  match /databases/{db}/documents {
+    function signedIn() { return request.auth != null; }
+    function ownerDoc() { return get(/databases/$(db)/documents/config/owner); }
+    function isOwner() { return signedIn() && exists(/databases/$(db)/documents/config/owner) && ownerDoc().data.uid == request.auth.uid; }
+    function staffDoc() { return get(/databases/$(db)/documents/staff/$(request.auth.uid)); }
+    function hasRole(roles) { return signedIn() && exists(/databases/$(db)/documents/staff/$(request.auth.uid)) && staffDoc().data.active == true && staffDoc().data.role in roles; }
+    function isAdmin() { return isOwner() || hasRole(['admin']); }
+    function isSup() { return isAdmin() || hasRole(['supervisor']); }
+    function isViewer() { return isSup() || hasRole(['viewer']); }
+    function sess() { return get(/databases/$(db)/documents/sessions/$(request.auth.uid)).data; }
+    function teamOk(teamId, pin) {
+      return exists(/databases/$(db)/documents/teams/$(teamId))
+        && get(/databases/$(db)/documents/teams/$(teamId)).data.active == true
+        && get(/databases/$(db)/documents/teams/$(teamId)).data.pin == pin;
+    }
+    function isCrew() { return signedIn() && exists(/databases/$(db)/documents/sessions/$(request.auth.uid)) && teamOk(sess().teamId, sess().pin); }
+    function canRead() { return isViewer() || isCrew(); }
+    function canScan() { return isSup() || isCrew(); }
+    function countOpen(c) { return get(/databases/$(db)/documents/counts/$(c)).data.status == 'open'; }
+
+    // Owner claim: only once, only by a username/password account, only for yourself. Never changes.
+    match /config/owner {
+      allow read: if signedIn();
+      allow create: if signedIn()
+        && request.auth.token.firebase.sign_in_provider == 'password'
+        && !exists(/databases/$(db)/documents/config/owner)
+        && request.resource.data.uid == request.auth.uid;
+    }
+
+    match /staff/{uid} {
+      allow read: if isViewer() || (signedIn() && request.auth.uid == uid);
+      // Admins add supervisors/viewers; only the owner adds admins. The owner's own record is made at setup.
+      allow create: if (isAdmin() && (request.resource.data.role != 'admin' || isOwner()))
+        || (signedIn() && uid == request.auth.uid
+            && getAfter(/databases/$(db)/documents/config/owner).data.uid == request.auth.uid);
+      allow update: if isAdmin() && uid != ownerDoc().data.uid
+        && (resource.data.role != 'admin' || isOwner())
+        && (request.resource.data.role != 'admin' || isOwner());
+      allow delete: if isAdmin() && uid != ownerDoc().data.uid && (resource.data.role != 'admin' || isOwner());
+    }
+
+    match /teams/{t} { allow read, write: if isAdmin(); }
+    match /teamsPublic/{t} { allow read: if signedIn(); allow write: if isAdmin(); }
+
+    match /sessions/{uid} {
+      allow read: if (signedIn() && request.auth.uid == uid) || isAdmin();
+      allow create, update: if signedIn() && request.auth.uid == uid
+        && request.auth.token.firebase.sign_in_provider == 'anonymous'
+        && request.resource.data.keys().hasOnly(['teamId', 'pin', 'name', 'at'])
+        && request.resource.data.name is string && request.resource.data.name.size() > 0 && request.resource.data.name.size() <= 40
+        && teamOk(request.resource.data.teamId, request.resource.data.pin);
+      allow delete: if (signedIn() && request.auth.uid == uid) || isAdmin();
+    }
+
+    match /boxes/{b} {
+      allow read: if isViewer();
+      allow write: if isSup();
+    }
+
+    match /counts/{c} {
+      allow read: if canRead();
+      allow create, update, delete: if isSup();
+      match /plan/{p} {
+        allow read: if canRead();
+        allow write: if isSup();
+      }
+      match /state/{b} {
+        allow read: if canRead();
+        allow create, update: if canScan() && countOpen(c) && request.resource.data.uid == request.auth.uid;
+        allow delete: if isSup();
+      }
+      match /extras/{e} {
+        allow read: if canRead();
+        allow create: if canScan() && countOpen(c) && request.resource.data.uid == request.auth.uid;
+        allow update, delete: if isSup();
+      }
+    }
+  }
+}
