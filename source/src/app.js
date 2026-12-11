@@ -117,11 +117,11 @@ function sessionLost() { if (lostShown || !S.me || S.me.type !== 'crew') return;
 async function onUser(u) {
   if (S.settingUp) return;
   unsubAll(); S.me = null; lostShown = false;
-  if (!u) { S.me = null; if (route().v !== 'login') go('login'); return; }
+  if (!u) { S.me = null; showLogin(); return; }
   try {
     if (u.anon) {
       const s = await D.get('sessions/' + u.uid).catch(() => null);
-      if (!s) { if (route().v !== 'login') go('login'); return; }
+      if (!s) { showLogin(); return; }
       S.me = { uid: u.uid, type: 'crew', role: 'crew', name: s.name, teamId: s.teamId };
       const t = await D.get('teamsPublic/' + s.teamId).catch(() => null); S.me.team = t ? t.name : '';
     } else {
@@ -135,6 +135,7 @@ async function onUser(u) {
   const r = route(); if (r.v === 'login' || r.v === '') go(S.me.type === 'crew' ? 'counts' : 'home'); else render(true);
 }
 let loginMsg = '';
+function showLogin() { if (route().v !== 'login') go('login'); else if (!$('#fCrew')) render(true); }
 async function logout() { unsubAll(); S.counts.clear(); S.boxes.clear(); try { localStorage.removeItem('kc-crew'); } catch (e) {} await D.logout(); }
 
 /* ---------------- routing ---------------- */
