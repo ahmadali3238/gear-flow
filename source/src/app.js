@@ -198,9 +198,10 @@ async function vLogin(r, fresh) {
       <p class="meta center">No email or account needed. Your admin gives each team its PIN.</p>
     </form>
     <form id="fStaff" class="stack" hidden>
-      <label class="fld">Username<input id="sUser" required autocapitalize="none" autocomplete="username"></label>
+      <label class="fld">Username or email<input id="sUser" required autocapitalize="none" autocomplete="username"></label>
       <label class="fld">Password<input id="sPw" type="password" required autocomplete="current-password"></label>
       <button class="btn pri big" id="sGo">Sign in</button>
+      <button type="button" class="btn" id="sForgot">Forgot password?</button>
     </form>
     <div id="setup"></div>
     <p class="note" id="lMsg" ${loginMsg ? '' : 'hidden'}>${esc(loginMsg)}</p>
@@ -229,6 +230,11 @@ async function vLogin(r, fresh) {
       await onUser({ uid, anon: true });
     } catch (x) { msg(/permission/.test(x.code || '') ? 'Wrong PIN for this team, or the team is paused.' : errText(x)); $('#cGo').disabled = false; $('#cGo').textContent = 'Start counting'; }
   };
+  $('#sForgot').onclick = async () => {
+    const u = $('#sUser').value.trim(); if (!u) { msg('Type your email address in the first box, then tap Forgot password.'); return; }
+    try { await D.resetPassword(u); msg('Reset link sent to ' + u + '. Check your inbox (and spam).'); }
+    catch (x) { msg(x && x.code === 'no-email' ? 'This login has no email. Ask your admin to remove it and create a new one.' : errText(x)); }
+  };
   $('#fStaff').onsubmit = async e => {
     e.preventDefault(); $('#sGo').disabled = true; $('#sGo').textContent = 'Signing in…';
     try { await D.staffLogin($('#sUser').value, $('#sPw').value); } catch (x) { msg(errText(x)); $('#sGo').disabled = false; $('#sGo').textContent = 'Sign in'; }
@@ -238,7 +244,7 @@ function setupOwner() {
   const el = $('#setup'); if (!el) return;
   el.innerHTML = `<div class="card setup"><h2>First-time setup</h2><p class="meta">Create the owner Admin account. It has full access and can never be removed or demoted.</p>
   <form id="fOwn" class="stack"><label class="fld">Your name<input id="oName" required value=""></label>
-  <label class="fld">Username<input id="oUser" required autocapitalize="none" pattern="[A-Za-z0-9._-]{3,30}" title="3–30 letters, digits, dot, dash"></label>
+  <label class="fld">Your email (used to sign in and to reset a forgotten password)<input id="oUser" type="email" required autocapitalize="none" autocomplete="email"></label>
   <label class="fld">Password (min 8)<input id="oPw" type="password" required minlength="8" autocomplete="new-password"></label>
   <button class="btn dark big" id="oGo">Create owner account</button></form></div>`;
   $('#fOwn').onsubmit = async e => {

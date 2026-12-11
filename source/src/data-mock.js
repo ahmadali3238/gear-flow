@@ -32,6 +32,7 @@ export function createData(seed) {
     async createStaffAccount(u, pw) { if (users.has(u.toLowerCase())) throw { code: 'auth/email-already-in-use' }; const uid = 'u-' + (++nid); users.set(u.toLowerCase(), { uid, pw }); return uid; },
     async createOwnAccount(u, pw) { const uid = await api.createStaffAccount(u, pw); api.setUser({ uid, anon: false }); return uid; },
     async changePassword() {},
+    async resetPassword(u) { if (!String(u).includes('@')) throw { code: 'no-email' }; },
     async logout() { api.setUser(null); },
     uid() { return cur ? cur.uid : null; },
     sub(path, cb) { const s = { col: true, path, emit: () => cb(colDocs(path), { cache: false }) }; subs.add(s); setTimeout(s.emit, 5); return () => subs.delete(s); },

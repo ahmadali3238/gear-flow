@@ -2,7 +2,7 @@
 import { initializeApp } from 'firebase/app';
 import {
   getAuth, onAuthStateChanged, signInAnonymously, signInWithEmailAndPassword,
-  createUserWithEmailAndPassword, signOut, updatePassword, setPersistence, browserLocalPersistence
+  createUserWithEmailAndPassword, signOut, updatePassword, setPersistence, browserLocalPersistence, sendPasswordResetEmail
 } from 'firebase/auth';
 import {
   initializeFirestore, persistentLocalCache, persistentMultipleTabManager,
@@ -11,7 +11,7 @@ import {
 } from 'firebase/firestore';
 
 export const DOMAIN = 'gearflow.app';
-const emailFor = u => String(u).trim().toLowerCase().replace(/[^a-z0-9._-]/g, '') + '@' + DOMAIN;
+const emailFor = u => { const t = String(u).trim().toLowerCase(); return t.includes('@') ? t : t.replace(/[^a-z0-9._-]/g, '') + '@' + DOMAIN; };
 
 export function createData(config) {
   const app = initializeApp(config);
@@ -37,6 +37,7 @@ export function createData(config) {
       const uid = cred.user.uid; await signOut(a2); return uid;
     },
     async createOwnAccount(username, password) { const c = await createUserWithEmailAndPassword(auth, emailFor(username), password); return c.user.uid; },
+    async resetPassword(u) { const e = emailFor(u); if (e.endsWith('@' + DOMAIN)) throw { code: 'no-email' }; await sendPasswordResetEmail(auth, e); },
     async changePassword(pw) { await updatePassword(auth.currentUser, pw); },
     async logout() { await signOut(auth); },
     uid() { return auth.currentUser ? auth.currentUser.uid : null; },
