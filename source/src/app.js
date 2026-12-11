@@ -187,7 +187,7 @@ const main = () => $('#main');
 async function vLogin(r, fresh) {
   if (!fresh) return;
   let crewSaved = {}; try { crewSaved = JSON.parse(localStorage.getItem('kc-crew-last') || '{}'); } catch (e) {}
-  main().innerHTML = `<section class="hero"><span class="logo big">GEAR FLOW</span><h1>Equipment counts for ground teams</h1><p>Send out, receive in, stock count.</p></section>
+  main().innerHTML = `<section class="hero"><span class="logo big">GEAR FLOW</span><h1>Equipment &amp; Asset Management</h1><p>Track every item. Manage every movement. Maintain complete inventory control.</p></section>
   <section class="wrap narrow">
     <div class="seg2" role="tablist"><button role="tab" id="tCrew" class="on" aria-selected="true">Crew</button><button role="tab" id="tStaff" aria-selected="false">Admin / Supervisor</button></div>
     <form id="fCrew" class="stack" autocomplete="off">
