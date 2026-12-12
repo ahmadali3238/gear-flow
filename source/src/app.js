@@ -168,11 +168,11 @@ function render(full) {
   const key = r.v + '|' + r.id + '|' + r.k;
   const fresh = full || key !== lastView; lastView = key;
   topbar(r); tabs(r); if (fresh) main().onclick = null;
-  const V = { login: vLogin, home: vHome, counts: vCounts, count: vCount, box: vBox, report: vReport, new: vNew, inventory: vInventory, team: vTeam }[r.v] || vHome;
+  const V = { login: vLogin, home: vHome, counts: vCounts, count: vCount, box: vBox, report: vReport, new: vNew, inventory: vInventory, team: vTeam, alloc: vAlloc }[r.v] || vHome;
   V(r, fresh);
 }
 function topbar(r) {
-  const back = { count: ['counts'], box: ['count', r.id], report: ['count', r.id], new: ['counts'] }[r.v];
+  const back = { count: ['counts'], box: ['count', r.id], report: ['count', r.id], new: ['counts'], alloc: ['home'] }[r.v];
   const me = S.me;
   $('#top').innerHTML = (back ? `<button class="back" id="backBtn">${ICON.back}Back</button>` : r.v === 'login' ? '' : '<span class="logo">GEAR FLOW</span>') +
     `<span class="sync"><span class="dot ${navigator.onLine ? 'on' : 'off'}"></span>${navigator.onLine ? 'Live' : 'Offline · saving on phone'}</span>` +
@@ -292,7 +292,7 @@ function vHome(r, fresh) {
       <div><b>${open.length}</b><span>counts running now</span></div>
       <div class="${missing ? 'alert' : ''}"><b class="${missing ? 'bad' : ''}">${missing}</b><span>missing after returns (30 days)</span></div>
     </div>
-    ${can.write() ? `<a class="btn pri big" href="#new">${ICON.up}Upload packing list</a>` : ''}
+    ${can.write() ? `<a class="btn pri big" href="#alloc">${ICON.up}Allocate kit from TM BOM</a><a class="btn big" href="#new" style="margin-top:8px">Upload packing list to count</a>` : ''}
     <div class="sec-t">LIVE NOW</div>
     <div id="homeCounts">${open.length ? open.map(countCard).join('') : `<div class="empty">${S.ready ? 'No counts running.' : 'Loading…'}</div>`}</div>
     ${!boxes.length && can.write() ? `<div class="card"><b>Inventory is empty.</b><p class="meta">Open Inventory → Import to load the inventory file, so the app knows what is in the warehouse and what is out.</p></div>` : ''}
@@ -642,6 +642,121 @@ async function createCount() {
     for (let i = 0; i * 80 < boxes.length; i++) ops.push({ t: 'set', p: `counts/${id}/plan/p${i}`, d: { n: i, boxes: boxes.slice(i * 80, i * 80 + 80) } });
     await D.batch(ops); toast('Count created. Crew can start now.'); go('count', id);
   } catch (e) { toast(e.message && !e.code ? e.message : errText(e), true); btn.disabled = false; btn.textContent = 'Create count'; }
+}
+
+
+/* ---------- allocate kit from a TM BOM ---------- */
+let AL = null;
+const ST_T = { ok: 'Picked', part: 'Part picked', short: 'Shortage', manual: 'Check manually', nottracked: 'Not in inventory' };
+const ST_C = { ok: 'st-in', part: 'st-warn', short: 'st-bad', manual: 'st-warn', nottracked: 'st-mute' };
+function allocLocs() { return [...new Set([...S.boxes.values()].map(b => b.loc).filter(Boolean))].sort((a, b) => (a === 'WH' ? -1 : b === 'WH' ? 1 : a.localeCompare(b))); }
+function vAlloc(r, fresh) {
+  if (!can.write()) { go('home'); return; }
+  if (fresh && !AL) AL = { bom: null, locs: ['WH'], A: null, open: '', filter: 'need', hdr: {} };
+  const locs = allocLocs();
+  main().innerHTML = `<section class="wrap narrow"><h1 class="h1">Allocate from BOM</h1>
+    <p class="meta">Upload the TM's kit request. Gear Flow picks whole cases from inventory, you review, then export the packing list in the NEP template.</p>
+    <label class="drop"><input type="file" id="aBom" accept=".xlsx,.xlsm,.xls" hidden>${ICON.up}<b>${AL.bom ? esc(AL.bom.file) : 'Choose TM BOM file'}</b><span class="meta">${AL.bom ? AL.bom.lines.length + ' lines with a quantity' : 'STANDARD KIT request (.xlsx)'}</span></label>
+    ${AL.bom ? `<div class="grid2"><label class="fld">Show name<input id="hEvent" value="${esc(AL.hdr.event || '')}"></label><label class="fld">Event code<input id="hCode" value="${esc(AL.hdr.code || '')}"></label></div>
+    <div class="grid2"><label class="fld">Event dates<input id="hDates" value="${esc(AL.hdr.dates || '')}" placeholder="26 Dec 2026 - 01 Jan 2027"></label><label class="fld">Format (column B)<select id="hFmt">${['', 'HD', '3G', '12G', 'Dolby', 'RF', 'Wired'].map(v => `<option ${AL.hdr.format === v ? 'selected' : ''}>${v}</option>`).join('')}</select></label></div>
+    <div class="fld">Take kit from <span class="meta">(WH first, then in this order)</span></div>
+    <div class="chips" id="aLocs" style="flex-wrap:wrap">${locs.map(l => `<button class="chip ${AL.locs.includes(l) ? 'on' : ''}" data-l="${esc(l)}">${esc(l)}${AL.locs.includes(l) ? ' · ' + (AL.locs.indexOf(l) + 1) : ''}</button>`).join('')}</div>
+    <button class="btn pri big" id="aGo" style="margin-top:12px">${AL.A ? 'Pick again' : 'Pick kit'}</button>` : ''}
+    <div id="aRes"></div></section>`;
+  $('#aBom').onchange = async e => { const f = e.target.files[0]; if (!f) return; try { const XLSX = await import('xlsx'); const { parseBom } = await import('./alloc.js'); const b = parseBom(XLSX, await f.arrayBuffer()); if (!b.lines.length) { toast('No BOM lines with "QTY REQUIRED" found in this file', true); return; } AL.bom = { ...b, file: f.name }; AL.A = null; AL.hdr = { event: [b.info.name, b.info.solution].filter(Boolean).join(' ') || f.name.replace(/\.[^.]+$/, ''), code: '', dates: b.info.tx || '', format: '' }; vAlloc(r, false); } catch (err) { toast('Could not read this file (' + (err.message || err) + ')', true); } };
+  if (!AL.bom) return;
+  const keep = () => { AL.hdr = { event: $('#hEvent').value.trim(), code: $('#hCode').value.trim(), dates: $('#hDates').value.trim(), format: $('#hFmt').value }; };
+  ['hEvent', 'hCode', 'hDates', 'hFmt'].forEach(id => $('#' + id).onchange = keep);
+  $('#aLocs').onclick = e => { const b = e.target.closest('[data-l]'); if (!b) return; keep(); const l = b.dataset.l; AL.locs = AL.locs.includes(l) ? AL.locs.filter(x => x !== l) : [...AL.locs, l]; vAlloc(r, false); };
+  $('#aGo').onclick = async () => {
+    keep(); if (!AL.locs.length) { toast('Choose at least one location', true); return; }
+    if (!S.boxes.size) { toast('Inventory is empty. Import it first.', true); return; }
+    $('#aGo').disabled = true; $('#aGo').textContent = 'Picking…';
+    const { allocate } = await import('./alloc.js');
+    const boxes = [...S.boxes.values()].map(b => ({ ...b, items: b.items || [] }));
+    setTimeout(() => { AL.A = allocate(AL.bom.lines, boxes, { locs: AL.locs }); AL.open = ''; vAlloc(r, false); }, 30);
+  };
+  if (AL.A) allocResults(r);
+}
+async function allocResults(r) {
+  const M = await import('./alloc.js'); const A = AL.A; const L = M.summarize(A);
+  const cnt = k => L.filter(l => l.status === k).length;
+  const picked = M.pickedBoxes(A), kg = picked.reduce((a, b) => a + (+b.kg || 0), 0);
+  const F = [['need', 'Needs attention', L.filter(l => l.status !== 'ok').length], ['ok', 'Picked', cnt('ok')], ['part', 'Part', cnt('part')], ['short', 'Shortage', cnt('short')], ['manual', 'Check manually', cnt('manual')], ['nottracked', 'Not in inventory', cnt('nottracked')], ['all', 'All lines', L.length]];
+  const show = L.filter(l => AL.filter === 'all' ? true : AL.filter === 'need' ? l.status !== 'ok' : l.status === AL.filter);
+  const chains = (A.quotas || []).map(q => q.f.k + ' ×' + q.n).join(', ');
+  $('#aRes').innerHTML = `<div class="stats four"><div><b class="ok">${cnt('ok')}</b><span>lines fully picked</span></div><div><b class="warn">${cnt('part') + cnt('short')}</b><span>part / shortage</span></div><div><b>${cnt('manual') + cnt('nottracked')}</b><span>to source by hand</span></div><div><b>${picked.length}</b><span>cases &amp; items · ${Math.round(kg)} kg</span></div></div>
+    ${chains ? `<p class="meta">Camera chains (camera + CCU + RCP of one family): ${esc(chains)}</p>` : ''}
+    <div class="row" style="gap:8px;flex-wrap:wrap"><button class="btn pri" id="aXls" style="flex:1">${ICON.down}Export packing list</button><button class="btn" id="aCount" style="flex:1">Create send-out count</button></div>
+    <p class="meta" style="margin-top:6px">Template: ${savedTemplate() ? esc(savedTemplate().name) : 'not chosen yet'} · <a href="#" id="aTpl">${savedTemplate() ? 'change' : 'choose'}</a></p>
+    <div class="chips" id="aChips">${F.map(([k, t, n]) => `<button class="chip ${AL.filter === k ? 'on' : ''}" data-f="${k}">${t} · ${n}</button>`).join('')}</div>
+    <div class="card tight">${show.map(l => `<div class="rrow" data-i="${l.i}" style="cursor:pointer"><div><b>${esc(l.desc)}${l.subitem ? ' <span class="meta">(' + esc(l.subitem) + ')</span>' : ''}</b><small>${esc(l.cat)} · need ${l.qty}${l.tracked && l.rule ? ' · picked ' + l.got : ''}${l.boxes.length ? ' · ' + esc(l.boxes.slice(0, 4).join(', ')) + (l.boxes.length > 4 ? ' +' + (l.boxes.length - 4) : '') : ''}</small></div><span class="pill ${ST_C[l.status]}">${ST_T[l.status]}${l.short && l.status !== 'manual' && l.status !== 'nottracked' ? ' −' + l.short : ''}</span></div>`).join('') || '<div class="empty">Nothing here.</div>'}</div>`;
+  $('#aChips').onclick = e => { const b = e.target.closest('[data-f]'); if (b) { AL.filter = b.dataset.f; allocResults(r); } };
+  $('#aRes').querySelector('.card').onclick = e => { const row = e.target.closest('[data-i]'); if (row) allocLine(r, +row.dataset.i); };
+  $('#aXls').onclick = () => allocExport();
+  $('#aTpl').onclick = e => { e.preventDefault(); templateSheet(() => allocResults(r)); };
+  $('#aCount').onclick = () => allocCount();
+}
+async function allocLine(r, li) {
+  const M = await import('./alloc.js'); const A = AL.A; const l = M.summarize(A)[li];
+  const cands = l.rule ? M.candidatesFor(A, li, 25) : [];
+  const el = sheet(`<h2>${esc(l.desc)}</h2><p class="meta">${esc(l.cat)} · need ${l.qty} · picked ${l.got}${l.notes ? ' · TM note: ' + esc(l.notes) : ''}</p>
+    ${!l.rule ? `<p class="note">${l.tracked ? 'No matching rule yet. Source this line by hand; it goes on the packing list as CHECK MANUALLY.' : 'Consumables / furniture are not in the inventory records. It goes on the packing list as NOT IN INVENTORY.'}</p>` : ''}
+    ${l.boxes.length ? `<div class="sec-t">PICKED</div>${l.boxes.map(n => `<div class="rrow"><div><b>${esc(n)}</b><small>${esc(([...A.picks.values()].find(p => p.box.boxNo === n) || {}).box?.desc || '')} · ${esc(([...A.picks.values()].find(p => p.box.boxNo === n) || {}).box?.loc || '')}</small></div><button class="btn sm" data-rm="${esc(n)}">Remove</button></div>`).join('')}` : ''}
+    ${cands.length ? `<div class="sec-t">ALSO AVAILABLE</div>${cands.map(c => `<div class="rrow"><div><b>${esc(c.b.boxNo)} · ${esc(c.b.desc || c.b.items[0]?.n || '')}</b><small>${esc(c.b.loc)} · ${c.n} matching · ${c.b.items.length} items in case</small></div><button class="btn sm" data-add="${esc(c.b.id)}">Add</button></div>`).join('')}` : (l.rule ? '<p class="meta">Nothing else available in the chosen locations.</p>' : '')}
+    <button class="btn big" data-close style="width:100%;margin-top:14px">Done</button>`);
+  el.onclick = e => {
+    const rm = e.target.closest('[data-rm]'), add = e.target.closest('[data-add]');
+    if (rm) { M.removeBox(A, rm.dataset.rm); allocLine(r, li); allocResults(r); }
+    if (add) { const b = A.cand.find(x => x.id === add.dataset.add); if (b) { M.addBox(A, b, li); allocLine(r, li); allocResults(r); } }
+  };
+}
+const TPL_KEY = 'gf-pl-template';
+const b64 = u8 => { let s = ''; for (let i = 0; i < u8.length; i += 0x8000) s += String.fromCharCode.apply(null, u8.subarray(i, i + 0x8000)); return btoa(s); };
+const unb64 = t => Uint8Array.from(atob(t), c => c.charCodeAt(0));
+function savedTemplate() { try { const o = JSON.parse(localStorage.getItem(TPL_KEY) || 'null'); return o && o.b ? { bytes: unb64(o.b), meta: o.meta, name: o.name, at: o.at } : null; } catch (e) { return null; } }
+function templateSheet(then) {
+  const cur = savedTemplate();
+  const el = sheet(`<h2>Packing list template</h2><p class="meta">Choose one of your packing list workbooks that has a <b>MASTER</b> tab (for example your EMAAR file). Gear Flow copies its header, logo, footer, styles and formulas, and leaves out the boxes. The file stays on this computer only. It is not uploaded anywhere.</p>
+    ${cur ? `<p class="meta">In use now: <b>${esc(cur.name)}</b></p>` : ''}
+    <label class="drop"><input type="file" id="tplF" accept=".xlsx,.xlsm" hidden>${ICON.up}<b>Choose workbook</b><span class="meta">.xlsx with a MASTER tab</span></label>
+    <button class="btn big" data-close style="width:100%;margin-top:12px">Cancel</button>`);
+  el.querySelector('#tplF').onchange = async e => {
+    const f = e.target.files[0]; if (!f) return;
+    try {
+      const { prepareTemplate } = await import('./pltemplate.js');
+      const t = prepareTemplate(await f.arrayBuffer());
+      localStorage.setItem(TPL_KEY, JSON.stringify({ b: b64(t.bytes), meta: t.meta, name: f.name, at: Date.now() }));
+      closeSheet(); toast('Template saved on this computer'); if (then) then();
+    } catch (err) { toast('Could not use this file (' + (err.message || err) + ')', true); }
+  };
+}
+async function allocExport() {
+  const tpl = savedTemplate(); if (!tpl) { templateSheet(allocExport); return; }
+  const btn = $('#aXls'); btn.disabled = true; btn.textContent = 'Building…';
+  try {
+    const [M, E] = await Promise.all([import('./alloc.js'), import('./plexport.js')]);
+    const h = AL.hdr; const entries = M.toEntries(AL.A, { event: h.event, format: h.format });
+    const out = await E.buildPackingList(tpl.bytes, tpl.meta, { header: { event: h.event, code: h.code, dates: h.dates, date: today(), author: S.me.name || '' }, entries });
+    const name = (h.event || 'Packing list').replace(/[^\w\- ]+/g, ' ').replace(/\s+/g, ' ').trim() + ' - Packing List.xlsx';
+    const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([out], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' })); a.download = name; document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 2000);
+    toast('Packing list exported');
+  } catch (e) { toast('Export failed (' + (e.message || e) + ')', true); }
+  btn.disabled = false; btn.innerHTML = ICON.down + 'Export packing list';
+}
+async function allocCount() {
+  const M = await import('./alloc.js'); const picked = M.pickedBoxes(AL.A);
+  if (!picked.length) { toast('Nothing picked yet', true); return; }
+  const name = AL.hdr.event || 'Send-out';
+  if (!confirm(`Create a send-out count "${name}" with ${picked.length} cases & items?`)) return;
+  try {
+    const seen = new Map();
+    const boxes = picked.map(b => { let k = boxKey(b); const n = (seen.get(k) || 0) + 1; seen.set(k, n); if (n > 1) k += '-' + n; return { k, boxNo: String(b.boxNo), cat: normCat(b.cat), desc: b.desc || '', weight: b.kg ? b.kg + ' kg' : '', dims: b.dims || '', sheet: b.loc || '', items: b.items.map(it => ({ n: it.n || '', m: it.m || '', s: it.s || '', q: +it.q || 1, r: it.r || '', ...(it.inv ? { inv: it.inv } : {}) })) }; });
+    const id = D.newId();
+    const ops = [{ t: 'set', p: 'counts/' + id, d: { name, kind: 'out', truck: '', date: today(), status: 'open', createdAt: D.now(), createdBy: S.me.name, source: 'BOM: ' + AL.bom.file, fromCount: '', nBoxes: boxes.length, nUnits: boxes.reduce((a, b) => a + b.items.reduce((x, i) => x + i.q, 0), 0) } }];
+    for (let i = 0; i * 80 < boxes.length; i++) ops.push({ t: 'set', p: `counts/${id}/plan/p${i}`, d: { n: i, boxes: boxes.slice(i * 80, i * 80 + 80) } });
+    await D.batch(ops); toast('Send-out count created'); go('count', id);
+  } catch (e) { toast(errText(e), true); }
 }
 
 /* ---------- inventory ---------- */
