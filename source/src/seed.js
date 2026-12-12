@@ -25,6 +25,5 @@ export function seed() {
     'counts/csample/plan/p0': { n: 0, boxes: L },
   };
   for (const [k, v] of Object.entries(st)) o['counts/csample/state/' + k] = v;
-  for (const b of L) o['boxes/' + b.k] = { boxNo: b.boxNo, cat: b.cat, desc: b.desc, weight: b.weight, dims: '', sheet: 'SAMPLE', items: b.items, status: 'in', show: '' };
   return o;
 }

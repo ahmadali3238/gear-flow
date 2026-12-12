@@ -7,7 +7,7 @@ import {
 import {
   initializeFirestore, persistentLocalCache, persistentMultipleTabManager,
   collection, doc, onSnapshot, setDoc, updateDoc, deleteDoc, getDoc, getDocs,
-  writeBatch, increment, serverTimestamp, deleteField
+  writeBatch, increment, serverTimestamp, deleteField, runTransaction
 } from 'firebase/firestore';
 
 export const DOMAIN = 'gearflow.app';
@@ -60,6 +60,7 @@ export function createData(config) {
         await b.commit();
       }
     },
+    async tx(path, fn) { return runTransaction(fs, async t => { const r = ref(path); const s = await t.get(r); const next = fn(s.exists() ? s.data() : null); if (next) t.set(r, next); }); },
     inc: n => increment(n),
     now: () => serverTimestamp(),
     delField: () => deleteField(),

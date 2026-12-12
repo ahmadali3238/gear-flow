@@ -43,6 +43,7 @@ export function createData(seed) {
     async update(path, d) { if (!store.has(path)) throw { code: 'not-found' }; const o = { ...store.get(path) }; for (const [k, v] of Object.entries(d)) { const ks = k.split('.'); let t = o; for (const kk of ks.slice(0, -1)) { t[kk] = { ...(t[kk] || {}) }; t = t[kk]; } const last = ks[ks.length - 1]; if (v === DEL) delete t[last]; else t[last] = resolve(t[last], v); } store.set(path, o); fire(path); },
     async del(path) { store.delete(path); fire(path); },
     async batch(ops) { for (const o of ops) { if (o.t === 'set') await api.set(o.p, o.d, o.merge); else if (o.t === 'update') await api.update(o.p, o.d); else await api.del(o.p); } },
+    async tx(path, fn) { const cur = store.has(path) ? clone(store.get(path)) : null; const next = fn(cur); if (next) await api.set(path, next); },
     inc: n => ({ [INC]: n }), now: () => NOW, delField: () => DEL,
     newId: () => 'id' + Date.now().toString(36) + (++nid),
   };

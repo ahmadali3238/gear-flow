@@ -53,7 +53,7 @@ function beep(kind) {
   try { navigator.vibrate && navigator.vibrate(kind === 'ok' ? 35 : kind === 'warn' ? [40, 60, 40] : [180, 80, 180]); } catch (e) {}
 }
 function toast(msg, bad) { const t = $('#toast'); t.textContent = msg; t.className = 'toast' + (bad ? ' bad' : ''); t.hidden = false; clearTimeout(toastT); toastT = setTimeout(() => t.hidden = true, 2800); }
-function flash(type, title, sub) { const f = $('#flash'); if (!f) { toast(title, type === 'bad' || type === 'dup'); return; } f.className = 'flash ' + type; f.innerHTML = `<span class="ic">${{ ok: '✓', warn: '+', dup: '!', bad: '×' }[type] || '›'}</span><div><b>${esc(title)}</b><span class="meta">${esc(sub || '')}</span></div>`; void f.offsetWidth; f.classList.add('pop'); beep(type === 'ok' ? 'ok' : type === 'warn' ? 'warn' : 'bad'); }
+function flash(type, title, sub) { S.lastFlash = { type, title, sub, t: Date.now() }; const f = $('#flash'); if (!f) { toast(title, type === 'bad' || type === 'dup'); return; } f.className = 'flash ' + type; f.innerHTML = `<span class="ic">${{ ok: '✓', warn: '+', dup: '!', bad: '×' }[type] || '›'}</span><div><b>${esc(title)}</b><span class="meta">${esc(sub || '')}</span></div>`; void f.offsetWidth; f.classList.add('pop'); beep(type === 'ok' ? 'ok' : type === 'warn' ? 'warn' : 'bad'); }
 const bg = p => p.catch(e => toast(errText(e), true));
 
 /* ---------------- sheets (dialogs) ---------------- */
@@ -76,6 +76,22 @@ function countProg(id) {
   for (const b of plan) { const p = boxProg(b, st.get(b.k)); exp += p.exp; got += p.got; if (p.done) boxesDone++; flagged += p.flagged; }
   const extras = (S.extras.get(id) || []).length;
   return { exp, got, boxes: plan.length, boxesDone, flagged, extras, missing: exp - got };
+}
+
+/* ---------------- inventory storage: boxes kept in 24 compact documents (keeps daily reads tiny) ---------------- */
+const NCH = 24;
+const invKey = boxNo => { let k = String(boxNo).trim().toUpperCase().replace(/[^A-Z0-9_]/g, '_').slice(0, 80); if (!/^[A-Z]/.test(k)) k = 'B_' + k; return k; };
+const chunkOf = k => { let h = 0; for (const ch of k) h = (h * 31 + ch.charCodeAt(0)) >>> 0; return 'c' + String(h % NCH).padStart(2, '0'); };
+function loadChunks(docs) { const m = new Map(); for (const d of docs) { let o = {}; try { o = JSON.parse(d.data || '{}'); } catch (e) {} for (const [k, b] of Object.entries(o)) m.set(k, { ...b, id: k }); } S.boxes = m; }
+const bare = b => { const o = { ...b }; delete o.id; return o; };
+// changes: [[key, box | null (delete) | fn(box) => box]]
+async function invWrite(changes, onProgress) {
+  const by = new Map(); for (const [k, b] of changes) { const c = chunkOf(k); if (!by.has(c)) by.set(c, []); by.get(c).push([k, b]); }
+  let done = 0;
+  for (const [c, list] of by) {
+    await D.tx('boxes/' + c, cur => { let o = {}; try { o = cur && cur.data ? JSON.parse(cur.data) : {}; } catch (e) {} for (const [k, b] of list) { if (b === null) delete o[k]; else if (typeof b === 'function') { if (o[k]) o[k] = b(o[k]); } else o[k] = bare(b); } return { data: JSON.stringify(o), n: Object.keys(o).length, at: D.now() }; });
+    done++; onProgress && onProgress(done, by.size);
+  }
 }
 
 /* ---------------- subscriptions ---------------- */
@@ -101,7 +117,7 @@ function startData() {
   const err = e => { if (/permission/.test(e.code || '')) sessionLost(); };
   sub('counts', () => D.sub('counts', docs => { S.counts = new Map(docs.map(d => [d.id, d])); S.ready = true; syncCountSubs(); render(); }, err));
   if (can.staff()) {
-    sub('boxes', () => D.sub('boxes', docs => { S.boxes = new Map(docs.map(d => [d.id, d])); render(); }));
+    sub('boxes', () => D.sub('boxes', docs => { loadChunks(docs); render(); }));
     sub('staff', () => D.sub('staff', docs => { S.staff = docs; render(); }));
     sub('teamsPub', () => D.sub('teamsPublic', docs => { S.teamsPub = docs; render(); }));
   }
@@ -271,15 +287,15 @@ function vHome(r, fresh) {
   main().innerHTML = `<section class="wrap">
     <h1 class="h1">Good ${hr < 12 ? 'morning' : hr < 17 ? 'afternoon' : 'evening'}, ${esc((S.me.name || '').split(' ')[0])}</h1>
     <div class="stats four">
-      <div><b class="ok">${boxes.length - out.length}</b><span>boxes in warehouse<br>${units(boxes.filter(b => b.status !== 'out'))} items</span></div>
-      <div><b class="warn">${out.length}</b><span>boxes out on shows<br>${units(out)} items</span></div>
+      <div><b class="ok">${boxes.length - out.length}</b><span>cases &amp; items in stock<br>${units(boxes.filter(b => b.status !== 'out'))} units (warehouse + trucks)</span></div>
+      <div><b class="warn">${out.length}</b><span>out on shows<br>${units(out)} units</span></div>
       <div><b>${open.length}</b><span>counts running now</span></div>
       <div class="${missing ? 'alert' : ''}"><b class="${missing ? 'bad' : ''}">${missing}</b><span>missing after returns (30 days)</span></div>
     </div>
     ${can.write() ? `<a class="btn pri big" href="#new">${ICON.up}Upload packing list</a>` : ''}
     <div class="sec-t">LIVE NOW</div>
     <div id="homeCounts">${open.length ? open.map(countCard).join('') : `<div class="empty">${S.ready ? 'No counts running.' : 'Loading…'}</div>`}</div>
-    ${!boxes.length && can.write() ? `<div class="card"><b>Inventory is empty.</b><p class="meta">Open Inventory → Import packing lists to load your boxes, so the app knows what is in the warehouse and what is out.</p></div>` : ''}
+    ${!boxes.length && can.write() ? `<div class="card"><b>Inventory is empty.</b><p class="meta">Open Inventory → Import to load the inventory file, so the app knows what is in the warehouse and what is out.</p></div>` : ''}
   </section>`;
 }
 function countCard(c) {
@@ -337,7 +353,7 @@ function vCount(r, fresh) {
   for (const { b, p } of show) {
     if (b.cat !== cat) { cat = b.cat; html += `<div class="cat">${esc(cat)}</div>`; }
     const stt = st.get(b.k);
-    html += `<a class="ln ${p.flagged ? 'over' : p.done ? 'done' : p.started ? 'part' : ''}" href="#box~${esc(r.id)}~${esc(b.k)}"><div><b>Box ${esc(b.boxNo)}${b.desc ? ' · ' + esc(b.desc) : ''}</b><small>${b.items.length} lines${stt && stt.by ? ' · ' + esc(stt.by) + ' ' + hhmm(stt.at) : ''}${p.flagged ? ' · ' + p.flagged + ' flagged' : ''}</small></div><span class="cnt">${p.got}<span>/${p.exp}</span></span></a>`;
+    html += `<a class="ln ${p.flagged ? 'over' : p.done ? 'done' : p.started ? 'part' : ''}" href="#box~${esc(r.id)}~${esc(b.k)}"><div><b>${/^[A-Z]-/i.test(b.boxNo) ? '' : 'Box '}${esc(b.boxNo)}${b.desc ? ' · ' + esc(b.desc) : ''}</b><small>${b.loc ? esc(b.loc) + ' · ' : ''}${b.items.length} lines${stt && stt.by ? ' · ' + esc(stt.by) + ' ' + hhmm(stt.at) : ''}${p.flagged ? ' · ' + p.flagged + ' flagged' : ''}</small></div><span class="cnt">${p.got}<span>/${p.exp}</span></span></a>`;
   }
   const ex = S.extras.get(r.id) || [];
   if (ex.length && (S.cfilter === 'flag' || S.cfilter === 'all')) { html += '<div class="cat">EXTRA / NOT ON LIST</div>' + ex.map(e => `<div class="ln over"><div><b>${esc(e.text)}</b><small>${esc([e.boxNo && 'Found in box ' + e.boxNo, e.by, hhmm(e.at)].filter(Boolean).join(' · '))}</small></div><span class="cnt">${e.qty || 1}</span></div>`).join(''); }
@@ -352,13 +368,13 @@ function handleCode(raw, countId, boxK) {
   const box = plan.find(b => norm(b.boxNo) === n);
   if (box) { flash('ok', 'Box ' + box.boxNo, box.desc || ''); go('box', countId, box.k); return; }
   let found = null;
-  for (const b of plan) b.items.forEach((it, i) => { if (!found && it.s && norm(it.s) === n) found = { b, i, it }; });
+  for (const b of plan) b.items.forEach((it, i) => { if (!found && ((it.inv && norm(it.inv) === n) || (it.s && norm(it.s) === n))) found = { b, i, it }; });
   if (found) {
     const st = (S.states.get(countId) || new Map()).get(found.b.k);
-    if (st && st.got && +st.got[found.i] >= 1) { flash('dup', 'Already counted', found.it.n + ' · ' + found.it.s + ' · Box ' + found.b.boxNo); return; }
+    if (st && st.got && +st.got[found.i] >= found.it.q) { flash('dup', 'Already counted', found.it.n + ' · ' + (found.it.inv || found.it.s) + ' · ' + found.b.boxNo); return; }
     if (c.status === 'closed') { flash('bad', 'Count is closed', ''); return; }
-    writeState(countId, found.b.k, { got: { [found.i]: 1 }, ser: { [found.i]: true } });
-    flash('ok', found.it.n, found.it.s + ' · Box ' + found.b.boxNo);
+    writeState(countId, found.b.k, { got: { [found.i]: found.it.q }, ser: { [found.i]: true } });
+    flash('ok', found.it.n, [found.it.inv, found.it.s].filter(Boolean).join(' · ') + ' · ' + found.b.boxNo);
     if (found.b.k !== boxK) go('box', countId, found.b.k);
     return;
   }
@@ -386,11 +402,12 @@ function vBox(r, fresh) {
     $('#scanF').onsubmit = e => { e.preventDefault(); const v = $('#scanIn').value; $('#scanIn').value = ''; $('#flash').hidden = false; handleCode(v, r.id, r.k); };
     $('#camBtn').onclick = () => camera(code => { $('#flash').hidden = false; handleCode(code, r.id, r.k); });
     $('#items').onclick = e => itemClick(e, r);
+    const lf = S.lastFlash; if (lf && Date.now() - lf.t < 4000) { const f = $('#flash'); f.hidden = false; f.className = 'flash ' + lf.type; f.innerHTML = `<span class="ic">${{ ok: '✓', warn: '+', dup: '!', bad: '×' }[lf.type] || '›'}</span><div><b>${esc(lf.title)}</b><span class="meta">${esc(lf.sub || '')}</span></div>`; }
   }
-  $('#bHead').innerHTML = `<div class="card"><div class="jh"><div><div class="meta">${esc(b.cat)}${b.sheet ? ' · ' + esc(b.sheet) : ''} · box ${idx + 1} of ${plan.length}</div><h2>Box ${esc(b.boxNo)}</h2><div class="meta">${esc([b.desc, b.dims, b.weight && b.weight + (/kg/i.test(b.weight) ? '' : ' kg')].filter(Boolean).join(' · '))}</div></div><div class="big-n">${p.got}<small>/${p.exp}</small></div></div>${st.by ? `<div class="meta">Last: ${esc(st.by)} ${hhmm(st.at)}</div>` : ''}${st.note ? `<p class="note">${esc(st.note)}</p>` : ''}</div>`;
+  $('#bHead').innerHTML = `<div class="card"><div class="jh"><div><div class="meta">${esc(b.cat)}${b.sheet ? ' · ' + esc(b.sheet) : ''} · box ${idx + 1} of ${plan.length}</div><h2>${/^[A-Z]-/i.test(b.boxNo) ? '' : 'Box '}${esc(b.boxNo)}</h2><div class="meta">${esc([b.desc, b.loc, b.dims, b.weight && b.weight + (/kg/i.test(b.weight) ? '' : ' kg')].filter(Boolean).join(' · '))}</div></div><div class="big-n">${p.got}<small>/${p.exp}</small></div></div>${st.by ? `<div class="meta">Last: ${esc(st.by)} ${hhmm(st.at)}</div>` : ''}${st.note ? `<p class="note">${esc(st.note)}</p>` : ''}</div>`;
   $('#items').innerHTML = b.items.map((it, i) => {
     const g = +(st.got && st.got[i]) || 0, ok = g >= it.q, fl = st.flag && st.flag[i], ser = st.ser && st.ser[i];
-    const sub = [it.m && it.m !== it.n ? it.m : '', it.s ? 'S/N ' + it.s + (ser ? ' ✓ checked' : '') : '', it.r].filter(Boolean).join(' · ');
+    const sub = [it.inv, it.m && !it.n.includes(String(it.m).toUpperCase()) ? it.m : '', it.s ? 'S/N ' + it.s + (ser ? ' ✓ checked' : '') : '', it.r].filter(Boolean).join(' · ');
     return `<div class="it ${ok ? 'ok' : ''} ${fl ? 'fl' : ''}" data-i="${i}">
       <button class="tick" data-a="tick" aria-label="${ok ? 'Untick' : 'Tick'} ${esc(it.n)}" ${closed ? 'disabled' : ''}>${ok ? ICON.check : ''}</button>
       <div class="it-t"><b>${esc(it.n)}</b><small>${esc(sub)}${fl ? ` · <span class="bad">${esc(fl)}</span>` : ''}</small>${it.s && !ser && !closed ? '<button class="mini" data-a="ser">Check serial</button>' : ''}</div>
@@ -520,11 +537,13 @@ async function closeCount(id, R, short) {
   try {
     if (reopen) { await D.update('counts/' + id, { status: 'open' }); toast('Count reopened'); return; }
     const ops = [{ t: 'update', p: 'counts/' + id, d: { status: 'closed', closedAt: D.now(), closedBy: S.me.name, summary: { exp: R.exp, got: R.got, missing: short, extras: R.extras.length } } }];
+    const moves = [];
     if (c.kind !== 'stock') {
-      const st = S.states.get(id) || new Map();
-      for (const b of R.plan) { const key = boxKey(b); if (!S.boxes.has(key)) continue; if (!boxProg(b, st.get(b.k)).got) continue; ops.push({ t: 'update', p: 'boxes/' + key, d: c.kind === 'out' ? { status: 'out', show: c.name, countId: id, movedAt: D.now() } : { status: 'in', show: '', countId: id, movedAt: D.now() } }); }
+      const st = S.states.get(id) || new Map(), now = Date.now();
+      for (const b of R.plan) { const key = invKey(b.boxNo); if (!S.boxes.has(key)) continue; if (!boxProg(b, st.get(b.k)).got) continue; moves.push([key, x => ({ ...x, status: c.kind === 'out' ? 'out' : 'in', show: c.kind === 'out' ? c.name : '', countId: id, movedAt: now })]); }
     }
-    await D.batch(ops); toast(ops.length > 1 ? `Closed · ${ops.length - 1} boxes marked ${c.kind === 'out' ? 'out' : 'in'}` : 'Count closed');
+    await D.batch(ops); if (moves.length) await invWrite(moves);
+    toast(moves.length ? `Closed · ${moves.length} boxes marked ${c.kind === 'out' ? 'out' : 'in'}` : 'Count closed');
   } catch (e) { toast(errText(e), true); }
 }
 async function excelReport(id) {
@@ -563,14 +582,14 @@ function vNew(r, fresh) {
     </select></label>
     <div id="nFile"><label class="drop" id="drop"><input type="file" id="nXls" accept=".xlsx,.xlsm,.xls,.csv" hidden>${ICON.up}<b>Choose packing list file</b><span class="meta">.xlsx from your packing list template</span></label><div id="nSheets"></div></div>
     <label class="fld" id="nFromW" hidden>Send-out count<select id="nFrom">${outs.map(c => `<option value="${esc(c.id)}">${esc(c.name)} · ${esc(c.date || '')}${c.status === 'closed' ? ' (closed)' : ''}</option>`).join('')}</select></label>
-    <label class="fld" id="nInvW" hidden>Which boxes<select id="nInv"><option value="in">Boxes in the warehouse</option><option value="all">All boxes</option><option value="out">Boxes marked out</option></select></label>
+    <label class="fld" id="nInvW" hidden>Which boxes<select id="nInv"><option value="in">Boxes in the warehouse</option><option value="all">All boxes</option><option value="out">Boxes marked out</option></select><select id="nLoc" style="margin-top:8px"><option value="">All locations</option>${[...new Set([...S.boxes.values()].map(b => b.loc).filter(Boolean))].sort().map(l => `<option>${esc(l)}</option>`).join('')}</select></label>
     <div class="grid2"><label class="fld">Show / job name<input id="nName" required placeholder="e.g. EMAAR Fireworks 2026"></label><label class="fld">Truck / location<input id="nTruck" placeholder="e.g. ME01"></label></div>
     <label class="fld">Date<input id="nDate" type="date" value="${today()}"></label>
     <div id="nPrev" class="card" hidden></div>
     <button class="btn pri big" id="nGo" style="margin-top:12px">Create count</button>
     </section>`;
     const sync = () => { const v = $('#nSrc').value; NEW.src = v; $('#nFile').hidden = v !== 'file'; $('#nFromW').hidden = v !== 'count'; $('#nInvW').hidden = v !== 'inv'; preview(); };
-    $('#nSrc').value = NEW.src; $('#nSrc').onchange = sync; $('#nFrom').onchange = preview; $('#nInv').onchange = preview;
+    $('#nSrc').value = NEW.src; $('#nSrc').onchange = sync; $('#nFrom').onchange = preview; $('#nInv').onchange = preview; $('#nLoc').onchange = preview;
     if (NEW.fromId) { $('#nFrom').value = NEW.fromId; const fc = S.counts.get(NEW.fromId); if (fc) { $('#nName').value = fc.name; $('#nTruck').value = fc.truck || ''; } }
     $('#nKind').onclick = e => { const b = e.target.closest('[data-k]'); if (!b) return; NEW.kind = b.dataset.k; [...$('#nKind').children].forEach(x => x.classList.toggle('on', x === b)); };
     $('#nXls').onchange = async e => { const f = e.target.files[0]; if (!f) return; await readPL(f, true); };
@@ -594,7 +613,7 @@ async function readPL(f, forCount) {
 function selectedBoxes(P, names) { return P.sheets.filter(s => names.includes(s.name)).flatMap(s => s.boxes); }
 async function newBoxes() {
   if (NEW.src === 'file') return NEW.parsed ? selectedBoxes(NEW.parsed, NEW.sheets) : [];
-  if (NEW.src === 'inv') { const w = $('#nInv').value; return [...S.boxes.values()].filter(b => w === 'all' || (w === 'in' ? b.status !== 'out' : b.status === 'out')).sort((a, b) => catRank(a.cat) - catRank(b.cat) || String(a.boxNo).localeCompare(String(b.boxNo), undefined, { numeric: true })).map(b => ({ boxNo: b.boxNo, cat: b.cat, desc: b.desc, weight: b.weight, dims: b.dims, sheet: b.sheet, items: b.items || [] })); }
+  if (NEW.src === 'inv') { const w = $('#nInv').value, loc = $('#nLoc').value; return [...S.boxes.values()].filter(b => (!loc || b.loc === loc) && (b.items || []).length && (w === 'all' || (w === 'in' ? b.status !== 'out' : b.status === 'out'))).sort((a, b) => catRank(a.cat) - catRank(b.cat) || String(a.boxNo).localeCompare(String(b.boxNo), undefined, { numeric: true })).map(b => ({ boxNo: b.boxNo, cat: b.cat, desc: b.desc, weight: b.weight, dims: b.dims, sheet: b.loc || b.sheet, items: b.items || [] })); }
   if (NEW.src === 'count') {
     const id = $('#nFrom').value; const [plan, state] = await Promise.all([D.list(`counts/${id}/plan`), D.list(`counts/${id}/state`)]);
     const st = new Map(state.map(s => [s.id, s])); const boxes = plan.sort((a, b) => a.n - b.n).flatMap(c => c.boxes || []);
@@ -617,7 +636,7 @@ async function createCount() {
   try {
     const bx = await newBoxes(); if (!bx.length) throw { message: 'No boxes in the expected list.' };
     const seen = new Map();
-    const boxes = bx.map((b, i) => { let k = boxKey(b); const n = (seen.get(k) || 0) + 1; seen.set(k, n); if (n > 1) k += '-' + n; return { k, boxNo: String(b.boxNo), cat: normCat(b.cat), desc: b.desc || '', weight: b.weight || '', dims: b.dims || '', sheet: b.sheet || '', items: b.items.map(it => ({ n: it.n || '', m: it.m || '', s: it.s || '', q: +it.q || 1, r: it.r || '' })) }; });
+    const boxes = bx.map((b, i) => { let k = boxKey(b); const n = (seen.get(k) || 0) + 1; seen.set(k, n); if (n > 1) k += '-' + n; return { k, boxNo: String(b.boxNo), cat: normCat(b.cat), desc: b.desc || '', weight: b.weight || '', dims: b.dims || '', sheet: b.sheet || '', items: b.items.map(it => ({ n: it.n || '', m: it.m || '', s: it.s || '', q: +it.q || 1, r: it.r || '', ...(it.inv ? { inv: it.inv } : {}) })) }; });
     const id = D.newId();
     const ops = [{ t: 'set', p: 'counts/' + id, d: { name, kind: NEW.kind, truck: $('#nTruck').value.trim(), date: $('#nDate').value || today(), status: 'open', createdAt: D.now(), createdBy: S.me.name, source: NEW.src === 'file' ? NEW.fileName : NEW.src === 'count' ? 'from send-out' : 'from inventory', fromCount: NEW.src === 'count' ? $('#nFrom').value : '', nBoxes: boxes.length, nUnits: boxes.reduce((a, b) => a + b.items.reduce((x, i) => x + i.q, 0), 0) } }];
     for (let i = 0; i * 80 < boxes.length; i++) ops.push({ t: 'set', p: `counts/${id}/plan/p${i}`, d: { n: i, boxes: boxes.slice(i * 80, i * 80 + 80) } });
@@ -627,63 +646,97 @@ async function createCount() {
 
 /* ---------- inventory ---------- */
 let IMP = null;
+const sortBoxes = (a, b) => catRank(a.cat) - catRank(b.cat) || String(a.boxNo).localeCompare(String(b.boxNo), undefined, { numeric: true });
 function vInventory(r, fresh) {
   const all = [...S.boxes.values()];
+  const locs = [...new Set(all.map(b => b.loc).filter(Boolean))].sort();
   if (fresh || !$('#iList')) {
-    main().innerHTML = `<section class="wrap"><h1 class="h1">Inventory</h1><p class="meta" style="margin:0">Every box and its contents. Closing a send-out marks boxes Out; closing a receive-in marks them In.</p>
+    main().innerHTML = `<section class="wrap"><h1 class="h1">Inventory</h1><p class="meta" style="margin:0">Every case and item with its sticker code. Closing a send-out marks cases Out; closing a receive-in marks them In.</p>
     <div class="stats" id="iStats"></div>
-    ${can.write() ? '<div class="row"><button class="btn pri" id="impGo">Import packing lists</button><button class="btn" id="lblGo">Print QR box labels</button><button class="btn" id="expGo">Export Excel</button></div>' : '<div class="row"><button class="btn" id="expGo">Export Excel</button></div>'}
-    <input class="find" id="iFind" type="search" placeholder="Search box, item, serial, show" aria-label="Search inventory" value="${esc(S.iq)}">
+    ${can.write() ? '<div class="row"><button class="btn pri" id="impGo">Import</button><button class="btn" id="lblGo">Print QR labels</button><button class="btn" id="expGo">Export Excel</button></div>' : '<div class="row"><button class="btn" id="expGo">Export Excel</button></div>'}
+    <form class="scanbox" id="iScan" style="margin-top:12px" autocomplete="off"><input id="iFind" type="search" placeholder="Search or scan: code, serial, name, show" aria-label="Search inventory" value="${esc(S.iq)}" autocapitalize="characters" spellcheck="false"><button type="button" class="ib" id="iCam" aria-label="Scan a sticker with the camera">${ICON.cam}</button></form>
+    <div class="row" style="margin-top:8px"><select id="iLoc" class="find" style="margin:0;flex:1"><option value="">All locations</option></select></div>
     <div class="chips" id="iChips"></div><div id="iList"></div></section>`;
     $('#iFind').oninput = e => { S.iq = e.target.value; vInventory(r, false); };
+    $('#iScan').onsubmit = e => { e.preventDefault(); openCode($('#iFind').value); };
+    $('#iCam').onclick = () => camera(code => { $('#iFind').value = code; S.iq = code; vInventory(r, false); openCode(code); });
+    $('#iLoc').onchange = e => { S.iloc = e.target.value; vInventory(r, false); };
     $('#iChips').onclick = e => { const b = e.target.closest('[data-f]'); if (b) { S.ifilter = b.dataset.f; vInventory(r, false); } };
     $('#iList').onclick = e => { const b = e.target.closest('[data-id]'); if (b) boxSheet(b.dataset.id); };
     const ig = $('#impGo'); if (ig) ig.onclick = importSheet;
-    const lg = $('#lblGo'); if (lg) lg.onclick = () => printLabels(filtered());
+    const lg = $('#lblGo'); if (lg) lg.onclick = () => printLabels(filtered().filter(b => b.kind !== 'item').slice(0, 600));
     $('#expGo').onclick = exportInventory;
   }
-  const out = all.filter(b => b.status === 'out');
-  $('#iStats').innerHTML = `<div><b>${all.length}</b><span>boxes</span></div><div><b class="ok">${all.length - out.length}</b><span>in warehouse</span></div><div><b class="warn">${out.length}</b><span>out</span></div>`;
-  $('#iChips').innerHTML = [['all', 'All'], ['in', 'In'], ['out', 'Out']].map(([k, t]) => `<button class="chip ${S.ifilter === k ? 'on' : ''}" data-f="${k}">${t}</button>`).join('');
-  function filtered() { const q = S.iq.toLowerCase(); return all.filter(b => (S.ifilter === 'all' || (S.ifilter === 'out' ? b.status === 'out' : b.status !== 'out')) && (!q || [b.boxNo, b.desc, b.cat, b.show, b.sheet, ...(b.items || []).flatMap(i => [i.n, i.m, i.s])].join(' ').toLowerCase().includes(q))).sort((a, b) => catRank(a.cat) - catRank(b.cat) || String(a.boxNo).localeCompare(String(b.boxNo), undefined, { numeric: true })); }
+  const ls = $('#iLoc'); if (ls && ls.options.length !== locs.length + 1) { ls.innerHTML = '<option value="">All locations</option>' + locs.map(l => `<option>${esc(l)}</option>`).join(''); ls.value = S.iloc || ''; }
+  const out = all.filter(b => b.status === 'out'), items = all.reduce((a, b) => a + (b.items || []).length, 0);
+  $('#iStats').innerHTML = `<div><b>${all.length}</b><span>cases &amp; loose items<br>${items} items in total</span></div><div><b class="ok">${all.length - out.length}</b><span>in</span></div><div><b class="warn">${out.length}</b><span>out on shows</span></div>`;
+  $('#iChips').innerHTML = [['all', 'All'], ['in', 'In'], ['out', 'Out'], ['draft', 'Names to check'], ['empty', 'Empty cases']].map(([k, t]) => `<button class="chip ${S.ifilter === k ? 'on' : ''}" data-f="${k}">${t}</button>`).join('');
+  function filtered() {
+    const q = norm(S.iq), ql = S.iq.trim().toLowerCase();
+    return all.filter(b => (!S.iloc || b.loc === S.iloc) && (S.ifilter === 'all' || (S.ifilter === 'out' ? b.status === 'out' : S.ifilter === 'in' ? b.status !== 'out' : S.ifilter === 'draft' ? (b.items || []).some(i => i.draft) : !(b.items || []).length && b.kind === 'case'))
+      && (!ql || norm(b.boxNo).includes(q) || (b.items || []).some(i => (i.inv && norm(i.inv) === q) || (i.s && norm(i.s).includes(q))) || [b.desc, b.cat, b.show, b.loc, b.home, ...(b.items || []).flatMap(i => [i.n, i.m, i.b])].join(' ').toLowerCase().includes(ql))).sort(sortBoxes);
+  }
   const L = filtered(); let html = '', cat = null;
-  for (const b of L.slice(0, 300)) { if (b.cat !== cat) { cat = b.cat; html += `<div class="cat">${esc(cat)}</div>`; } html += `<button class="irow" data-id="${esc(b.id)}"><div><b>Box ${esc(b.boxNo)}${b.desc ? ' · ' + esc(b.desc) : ''}</b><small>${(b.items || []).length} lines${b.items && b.items[0] ? ' · ' + esc(b.items[0].n) : ''}</small></div><span class="pill ${b.status === 'out' ? 'st-out' : 'st-in'}">${b.status === 'out' ? 'Out' + (b.show ? ': ' + esc(b.show) : '') : 'In'}</span></button>`; }
-  if (L.length > 300) html += `<p class="meta">Showing 300 of ${L.length}. Search to narrow.</p>`;
-  $('#iList').innerHTML = html || `<div class="empty">${all.length ? 'No matches.' : 'No boxes yet. Import your packing lists to fill the inventory.'}</div>`;
+  for (const b of L.slice(0, 250)) {
+    if (b.cat !== cat) { cat = b.cat; html += `<div class="cat">${esc(cat)}</div>`; }
+    const n = (b.items || []).length;
+    html += `<button class="irow" data-id="${esc(b.id)}"><div><b>${esc(b.boxNo)}${b.desc ? ' · ' + esc(b.desc) : ''}</b><small>${esc([b.loc, b.home, b.kind === 'item' ? 'single item' : n + ' item' + (n === 1 ? '' : 's')].filter(Boolean).join(' · '))}${(b.items || []).some(i => i.draft) ? ' · name to check' : ''}</small></div><span class="pill ${b.status === 'out' ? 'st-out' : 'st-in'}">${b.status === 'out' ? 'Out' + (b.show ? ': ' + esc(b.show) : '') : 'In'}</span></button>`;
+  }
+  if (L.length > 250) html += `<p class="meta">Showing 250 of ${L.length}. Search, scan or pick a location to narrow.</p>`;
+  $('#iList').innerHTML = html || `<div class="empty">${all.length ? 'No matches.' : 'No inventory yet. Tap Import to load the inventory file.'}</div>`;
 }
-function boxSheet(id) {
+function findCode(raw) {
+  let code = String(raw || '').trim(); const m = /^(?:GF|KC)\|BOX\|(.+)$/i.exec(code); if (m) code = m[1];
+  const n = norm(code); if (!n) return null;
+  for (const b of S.boxes.values()) { if (norm(b.boxNo) === n) return { b }; }
+  for (const b of S.boxes.values()) for (const i of b.items || []) if ((i.inv && norm(i.inv) === n) || (i.s && norm(i.s) === n)) return { b, i };
+  return null;
+}
+function openCode(raw) { const f = findCode(raw); if (!f) { if (String(raw).trim()) toast('No case or item with code ' + raw, true); return; } beep('ok'); boxSheet(f.b.id, f.i && f.i.inv); }
+function boxSheet(id, hiInv) {
   const b = S.boxes.get(id); if (!b) return;
-  const el = sheet(`<h2>Box ${esc(b.boxNo)}</h2><p class="meta">${esc([b.cat, b.desc, b.dims, b.weight, b.sheet].filter(Boolean).join(' · '))}</p>
-  <p><span class="pill ${b.status === 'out' ? 'st-out' : 'st-in'}">${b.status === 'out' ? 'Out: ' + esc(b.show || '') : 'In warehouse'}</span></p>
-  <div class="card tight">${(b.items || []).map(i => `<div class="rrow"><div><b>${esc(i.n)}</b><small>${esc([i.m, i.s && 'S/N ' + i.s, i.r].filter(Boolean).join(' · '))}</small></div><b>${i.q}</b></div>`).join('')}</div>
-  <div class="row" style="margin-top:14px">${can.write() ? `<button class="btn" id="bxSt">Mark ${b.status === 'out' ? 'In' : 'Out'}…</button><button class="btn" id="bxLbl">Print label</button>` : ''}<button class="btn" data-close>Close</button></div>
-  ${can.admin() ? '<button class="btn danger" id="bxDel" style="margin-top:14px;width:100%">Remove box from inventory</button>' : ''}`);
-  const s = el.querySelector('#bxSt'); if (s) s.onclick = () => { const show = b.status === 'out' ? '' : (prompt2('Show name') || ''); closeSheet(); bg(D.update('boxes/' + id, { status: b.status === 'out' ? 'in' : 'out', show, movedAt: D.now() })); };
+  const el = sheet(`<h2>${esc(b.boxNo)}</h2><p class="meta">${esc([b.cat, b.desc, b.loc && 'Location ' + b.loc, b.home && 'Shelf ' + b.home, b.inside && 'Inside ' + b.inside, b.dims, b.weight, b.notes].filter(Boolean).join(' · '))}</p>
+  <p><span class="pill ${b.status === 'out' ? 'st-out' : 'st-in'}">${b.status === 'out' ? 'Out: ' + esc(b.show || '') : 'In'}</span></p>
+  <div class="card tight">${(b.items || []).map(i => `<div class="rrow" ${hiInv && i.inv === hiInv ? 'style="background:var(--okbg)"' : ''}><div><b>${esc(i.n)}${i.draft ? ' <span class="pill st-out">name to check</span>' : ''}</b><small>${esc([i.inv, i.b, i.m, i.s ? 'S/N ' + i.s : (i.sr ? 'serial recorded as "' + i.sr + '"' : ''), i.st, i.r].filter(Boolean).join(' · '))}</small></div><b>${i.q || 1}</b></div>`).join('') || '<p class="meta">Nothing recorded inside this case yet.</p>'}</div>
+  <div class="row" style="margin-top:14px">${can.write() ? `<button class="btn" id="bxSt">Mark ${b.status === 'out' ? 'In' : 'Out'}…</button>${b.kind !== 'item' ? '<button class="btn" id="bxLbl">Print label</button>' : ''}` : ''}<button class="btn" data-close>Close</button></div>
+  ${can.admin() ? '<button class="btn danger" id="bxDel" style="margin-top:14px;width:100%">Remove from inventory</button>' : ''}`);
+  const s = el.querySelector('#bxSt'); if (s) s.onclick = () => { const show = b.status === 'out' ? '' : (prompt2('Show name') || ''); closeSheet(); bg(invWrite([[id, x => ({ ...x, status: b.status === 'out' ? 'in' : 'out', show, movedAt: Date.now() })]])); };
   const l = el.querySelector('#bxLbl'); if (l) l.onclick = () => printLabels([b]);
-  const d = el.querySelector('#bxDel'); if (d) d.onclick = () => { if (d.dataset.arm !== '1') { d.dataset.arm = '1'; d.textContent = 'Tap again to remove'; return; } closeSheet(); bg(D.del('boxes/' + id)); };
+  const d = el.querySelector('#bxDel'); if (d) d.onclick = () => { if (d.dataset.arm !== '1') { d.dataset.arm = '1'; d.textContent = 'Tap again to remove'; return; } closeSheet(); bg(invWrite([[id, null]])); };
 }
 function prompt2(label) { const v = window.prompt ? window.prompt(label) : ''; return v; }
 function importSheet() {
-  IMP = { parsed: null, sheets: [], fileName: '' };
-  const el = sheet(`<h2>Import packing lists</h2><p class="meta">Choose an Excel file in your packing list format. Each box (header row + contents) is added or updated. Status (In/Out) of existing boxes is kept.</p>
-  <label class="drop"><input type="file" id="iXls" accept=".xlsx,.xlsm,.xls,.csv" hidden>${ICON.up}<b>Choose file</b></label><div id="iSheets"></div><div id="iPrev"></div>
+  IMP = { parsed: null, sheets: [], fileName: '', json: null };
+  const el = sheet(`<h2>Import inventory</h2><p class="meta">Choose the <b>Gear Flow inventory file</b> (.json) prepared for you, or a packing list (.xlsx). Existing cases are updated; their In/Out status is kept.</p>
+  <label class="drop"><input type="file" id="iXls" accept=".json,.xlsx,.xlsm,.xls,.csv" hidden>${ICON.up}<b>Choose file</b></label><div id="iSheets"></div><div id="iPrev"></div>
+  <label class="flagrow" id="iRepW" hidden><span><input type="checkbox" id="iRep"> Also remove cases that are not in this file</span></label>
   <div class="row" style="margin-top:14px"><button class="btn pri" id="iGo" style="flex:1" disabled>Import</button><button class="btn" data-close>Cancel</button></div>`);
-  el.querySelector('#iXls').onchange = e => { const f = e.target.files[0]; if (f) readPL(f, false); };
+  el.querySelector('#iXls').onchange = async e => {
+    const f = e.target.files[0]; if (!f) return;
+    if (/\.json$/i.test(f.name)) {
+      try { const j = JSON.parse(await f.text()); if (j.format !== 'gearflow-inventory' || !Array.isArray(j.boxes)) throw 0; IMP.json = j; IMP.fileName = f.name;
+        const items = j.boxes.reduce((a, b) => a + b.items.length, 0);
+        $('#iSheets').innerHTML = `<p class="meta"><b>${esc(f.name)}</b><br>${j.boxes.length} cases &amp; loose items · ${items} items · ${esc(j.source || '')}</p>`; $('#iRepW').hidden = !S.boxes.size; $('#iGo').disabled = false;
+      } catch (x) { $('#iSheets').innerHTML = '<p class="note">This is not a Gear Flow inventory file.</p>'; }
+    } else readPL(f, false);
+  };
   el.querySelector('#iGo').onclick = async () => {
-    const bx = selectedBoxes(IMP.parsed, IMP.sheets); const btn = $('#iGo'); btn.disabled = true; btn.textContent = 'Importing…';
+    const btn = $('#iGo'); btn.disabled = true; btn.textContent = 'Importing…';
     try {
-      const seen = new Set(); const ops = [];
-      for (const b of bx) { let k = boxKey(b); if (seen.has(k)) k += '-' + (b.sheet || 'x').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 20); seen.add(k); const ex = S.boxes.get(k); ops.push({ t: 'set', p: 'boxes/' + k, d: { boxNo: String(b.boxNo), cat: normCat(b.cat), desc: b.desc || '', weight: b.weight || '', dims: b.dims || '', sheet: b.sheet || '', source: IMP.fileName, items: b.items, status: (ex && ex.status) || 'in', show: (ex && ex.show) || '', updatedAt: D.now() } }); }
-      await D.batch(ops); closeSheet(); toast(ops.length + ' boxes imported');
+      const changes = new Map(); const now = Date.now();
+      const incoming = IMP.json ? IMP.json.boxes.map(b => ({ ...b, source: IMP.fileName })) : selectedBoxes(IMP.parsed, IMP.sheets).map(b => ({ boxNo: String(b.boxNo), kind: 'case', cat: normCat(b.cat), desc: b.desc || '', weight: b.weight || '', dims: b.dims || '', loc: '', sheet: b.sheet || '', source: IMP.fileName, items: b.items }));
+      for (const b of incoming) { let k = invKey(b.boxNo); if (changes.has(k)) k = invKey(b.boxNo + '_' + (b.sheet || changes.size)); const ex = S.boxes.get(k); const o = { ...b, status: (ex && ex.status) || 'in', show: (ex && ex.show) || '', updatedAt: now }; delete o.k; changes.set(k, o); }
+      if ($('#iRep') && $('#iRep').checked) for (const k of S.boxes.keys()) if (!changes.has(k)) changes.set(k, null);
+      await invWrite([...changes], (d, n) => { btn.textContent = `Importing… ${Math.round(d / n * 100)}%`; });
+      closeSheet(); toast(changes.size + ' cases & items imported');
     } catch (e) { toast(errText(e), true); btn.disabled = false; btn.textContent = 'Import'; }
   };
 }
 function impPreview() { const bx = IMP.parsed ? selectedBoxes(IMP.parsed, IMP.sheets) : []; const p = $('#iPrev'); if (p) p.innerHTML = bx.length ? `<p class="meta">${bx.length} boxes · ${bx.reduce((a, b) => a + b.items.length, 0)} lines ready.</p>` : ''; const g = $('#iGo'); if (g) g.disabled = !bx.length; }
 async function exportInventory() {
-  const XLSX = await import('xlsx'); const rows = [['Box No', 'Category', 'Description', 'Status', 'Show', 'Item', 'Model', 'Serial', 'Qty', 'Source']];
-  const all = [...S.boxes.values()].sort((a, b) => catRank(a.cat) - catRank(b.cat) || String(a.boxNo).localeCompare(String(b.boxNo), undefined, { numeric: true }));
-  for (const b of all) { rows.push([b.boxNo, b.cat, b.desc, b.status === 'out' ? 'OUT' : 'IN', b.show || '', '', '', '', '', b.sheet || b.source || '']); for (const i of b.items || []) rows.push(['', '', '', '', '', i.n, i.m, i.s, i.q, '']); rows.push([]); }
-  const wb = XLSX.utils.book_new(); const ws = XLSX.utils.aoa_to_sheet(rows); ws['!cols'] = [8, 10, 26, 7, 18, 32, 18, 16, 6, 14].map(w => ({ wch: w })); XLSX.utils.book_append_sheet(wb, ws, 'INVENTORY');
+  const XLSX = await import('xlsx'); const rows = [['Case / code', 'Category', 'Description', 'Location', 'Shelf', 'Status', 'Show', 'Item code', 'Item', 'Brand', 'Model', 'Serial', 'Qty', 'Name check']];
+  for (const b of [...S.boxes.values()].sort(sortBoxes)) { rows.push([b.boxNo, b.cat, b.desc, b.loc || '', b.home || '', b.status === 'out' ? 'OUT' : 'IN', b.show || '', '', '', '', '', '', '', '']); for (const i of b.items || []) rows.push(['', '', '', '', '', '', '', i.inv || '', i.n, i.b || '', i.m || '', i.s || i.sr || '', i.q || 1, i.draft ? 'CHECK' : '']); rows.push([]); }
+  const wb = XLSX.utils.book_new(); const ws = XLSX.utils.aoa_to_sheet(rows); ws['!cols'] = [14, 9, 28, 10, 9, 7, 16, 10, 40, 12, 18, 18, 5, 9].map(w => ({ wch: w })); XLSX.utils.book_append_sheet(wb, ws, 'INVENTORY');
   XLSX.writeFile(wb, 'Gear Flow inventory ' + today() + '.xlsx');
 }
 async function printLabels(boxes) {
@@ -691,7 +744,7 @@ async function printLabels(boxes) {
   const w = window.open('', '_blank'); if (!w) { toast('Allow pop-ups to print labels', true); return; }
   w.document.write('<p style="font:16px sans-serif">Preparing labels…</p>');
   const QR = await import('qrcode');
-  const imgs = await Promise.all(boxes.map(b => QR.toDataURL('GF|BOX|' + b.boxNo, { margin: 1, width: 240 })));
+  const imgs = await Promise.all(boxes.map(b => QR.toDataURL(String(b.boxNo), { margin: 1, width: 240 })));
   w.document.open();
   w.document.write(`<!doctype html><title>Box labels</title><style>@page{size:A4;margin:8mm}body{margin:0;font-family:Arial,sans-serif}.g{display:grid;grid-template-columns:repeat(3,1fr);gap:0}.l{height:37mm;box-sizing:border-box;padding:3mm;display:flex;gap:3mm;align-items:center;border:1px dashed #bbb;break-inside:avoid}.l img{width:30mm;height:30mm}.l b{font-size:22pt;display:block}.l span{font-size:9pt;color:#333}</style><div class="g">${boxes.map((b, i) => `<div class="l"><img src="${imgs[i]}" alt=""><div><b>${esc(b.boxNo)}</b><span>${esc(b.cat || '')}<br>${esc((b.desc || '').slice(0, 40))}</span></div></div>`).join('')}</div><script>setTimeout(()=>print(),400)<\/script>`);
   w.document.close();
