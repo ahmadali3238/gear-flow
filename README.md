@@ -2,7 +2,7 @@
 
 Equipment counts for broadcast ground teams: send out, receive in, stock count.
 
-- Live app: https://ahmadali3238.github.io/gear-flow/
+- Live app: https://gearflow-app.github.io/
 - The site files are at the top level (built app in `app/`).
 - `source/` holds the app's source code, the database security rules and the build script.
 
